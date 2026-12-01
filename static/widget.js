@@ -146,9 +146,9 @@
     "}",
     ".srucw-footer{padding:6px 12px 7px 12px;background:#f8fafc;border-top:1px solid #edf2f7;",
     "display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;user-select:none}",
-    ".srucw-footer-brand{font-size:11px;color:#64748b;font-weight:500;display:flex;align-items:center;gap:4px;letter-spacing:0.2px}",
+    ".srucw-footer-brand{font-size:11px;color:#64748b;font-weight:500;display:flex;align-items:center;gap:5px;letter-spacing:0.2px}",
     ".srucw-footer-brand strong{color:#1e293b;font-weight:700}",
-    ".srucw-footer-sparkle{color:#f59e0b;font-size:11px}",
+    ".srucw-footer-logo{height:13px;width:auto;display:block;object-fit:contain}",
     ".srucw-footer-marquee-wrap{width:100%;overflow:hidden;position:relative;white-space:nowrap;",
     "display:flex;justify-content:center;padding:1px 0;",
     "mask-image:linear-gradient(90deg,transparent,#000 12%,#000 88%,transparent);",
@@ -274,13 +274,14 @@
   var footer = el("div", "srucw-footer");
   footer.innerHTML =
     '<div class="srucw-footer-brand">' +
-    '<span class="srucw-footer-sparkle">⚡</span> Powered by <strong>Student Ambassador</strong>' +
+    '<img class="srucw-footer-logo" alt="SRU"> Powered by <strong>Student Ambassador</strong>' +
     '</div>' +
     '<div class="srucw-footer-marquee-wrap">' +
     '<div class="srucw-footer-marquee-text">' +
     'Developed by students under the guidance of Dr. Shashikala Martha' +
     '</div>' +
     '</div>';
+  footer.querySelector(".srucw-footer-logo").src = API + "/static/sru-logo.png";
   panel.appendChild(footer);
 
   var bubble = el("button", "srucw-bubble", "💬");

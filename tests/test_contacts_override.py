@@ -43,29 +43,46 @@ class TestContactsOverride(unittest.TestCase):
 
     def test_personnel_update_lifecycle(self):
         """Updating personnel must track previous official and immediately reflect in agent answer."""
-        # 1. Update in-charge
-        res = update_personnel(
-            position_id="hostel_boys_manager",
-            name="Dr. K. Srinivas",
-            phone="9848011223",
-            notice="Newly appointed Boys Hostel Chief Warden.",
-        )
-        self.assertTrue(res["ok"])
-        self.assertEqual(res["new_name"], "Dr. K. Srinivas")
+        import os
+        from agent.contacts import OVERRIDE_FILE
 
-        # 2. Query agent
-        resp = run_agent("who is the boys hostel incharge")
-        self.assertEqual(resp.get("mode"), "live_directory_match")
-        answer = resp.get("answer", "")
-        self.assertIn("Dr. K. Srinivas", answer)
-        self.assertIn("9848011223", answer)
+        existed = os.path.exists(OVERRIDE_FILE)
+        original_raw = None
+        if existed:
+            with open(OVERRIDE_FILE, "r", encoding="utf-8") as f:
+                original_raw = f.read()
 
-        # 3. Restore default desk
-        update_personnel(
-            position_id="hostel_boys_manager",
-            name="Office of Chief Warden (Boys Hostel)",
-            phone="9989671719",
-        )
+        try:
+            # 1. Update in-charge
+            res = update_personnel(
+                position_id="hostel_boys_manager",
+                name="Dr. K. Srinivas",
+                phone="9848011223",
+                notice="Newly appointed Boys Hostel Chief Warden.",
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["new_name"], "Dr. K. Srinivas")
+
+            # 2. Query agent
+            resp = run_agent("who is the boys hostel incharge")
+            self.assertEqual(resp.get("mode"), "live_directory_match")
+            answer = resp.get("answer", "")
+            self.assertIn("Dr. K. Srinivas", answer)
+            self.assertIn("9848011223", answer)
+
+            # 3. Restore default desk
+            restore_res = update_personnel(
+                position_id="hostel_boys_manager",
+                name="Office of Chief Warden (Boys Hostel)",
+                phone="9989671719",
+            )
+            self.assertTrue(restore_res["ok"])
+        finally:
+            if existed and original_raw is not None:
+                with open(OVERRIDE_FILE, "w", encoding="utf-8") as f:
+                    f.write(original_raw)
+            elif not existed and os.path.exists(OVERRIDE_FILE):
+                os.remove(OVERRIDE_FILE)
 
     def test_two_turn_clarification_resolution(self):
         """Ambiguous hostel question followed by gender specification must resolve live contact."""

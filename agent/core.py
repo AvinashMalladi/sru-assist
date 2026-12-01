@@ -695,14 +695,17 @@ def _auto_context(question, history=None, profile=None):
         return None
 
     # Live personnel overlay reminder for hostel / curfew / administrative personnel
-    combined_q = f"{question} {history[-1].get('content', '') if history else ''}".lower()
+    recent_hist = " ".join(m.get("content", "") for m in (history or [])[-4:] if isinstance(m, dict))
+    combined_q = f"{question} {recent_hist}".lower()
     overlay_note = ""
     if re.search(r"\b(hostel|warden|curfew|late|out-?pass|gate\s*pass|night\s*out|bh-?\d?|gh-?\d?)\b", combined_q):
         overlay_note = (
-            "\n\n[AUTHORITATIVE DIRECTORY OVERRIDE: Active Girls Hostel In-Charge is Ms. S. Shobha Rani (Phone: 9701578799, GH-1 Desk); "
-            "Active Boys Hostel Manager is Mr. A. Surender (Phone: 9989671719, BH-2 Desk); "
+            "\n\n[AUTHORITATIVE DIRECTORY OVERRIDE: ALWAYS include the active hostel In-Charge name and phone in your answer: "
+            "Girls Hostel In-Charge is Ms. S. Shobha Rani (Phone: 9701578799, GH-1 Desk); "
+            "Boys Hostel Manager is Mr. A. Surender (Phone: 9989671719, BH-2 Desk); "
             "Administrative Officer (Hostels) is Mr. Ch. Vinay Kumar (Phone: 9966001761). "
-            "Under no circumstances quote obsolete 2023 names like Ms. Anitha GP or Dr. Rupesh Mishra.]"
+            "Under no circumstances quote obsolete 2023 names/numbers like Ms. Anitha GP (9599042878), "
+            "Dr. Rupesh Mishra (9716935695), or Dr. Anshu Kumar (6394355001).]"
         )
     elif re.search(r"\b(tc|transfer\s+certificate|bonafide|study\s+certificate|migration|custodian|help\s+desk|id\s+card)\b", combined_q):
         overlay_note = (
@@ -954,9 +957,26 @@ def run_agent(question, history=None, profile=None):
     else:
         result = _agentic_answer(question, history, profile)
 
+    if (
+        result.get("mode") in ("fast", "agent", "fallback")
+        and "experiencing high network demand" not in result.get("answer", "")
+    ):
+        result["answer"] = _apply_live_directory_postprocess(
+            result.get("answer", ""), question, history=history
+        )
+
     # Attach contextual CTA only if query indicates actionable grievance / contact
     active_contact = contact_hit if is_seeking_contact else None
-    cta_payload = generate_cta(question, contact_record=active_contact, profile=profile, answer_text=result.get("answer", ""))
+    cta_query = question
+    if (
+        history
+        and len(question.split()) <= 4
+        and isinstance(history[-1], dict)
+        and history[-1].get("role") == "assistant"
+        and "?" in history[-1].get("content", "")
+    ):
+        cta_query = _contextual_search_query(question, history)
+    cta_payload = generate_cta(cta_query, contact_record=active_contact, profile=profile, answer_text=result.get("answer", ""))
     if cta_payload:
         result["cta"] = cta_payload
 
@@ -1034,6 +1054,63 @@ def _finalize_answer(raw, messages, question):
     if not clean:
         return _grounded_answer(messages, question)
     return clean
+
+
+_OBSOLETE_WARDEN_REPLACEMENTS = (
+    (re.compile(r"\b(?:Ms\.?\s+)?Anitha\s+GP\b", re.I), "Ms. S. Shobha Rani"),
+    (re.compile(r"\b95990\s*42878\b"), "9701578799"),
+    (re.compile(r"\b(?:Dr\.?\s+)?Rupesh\s+Mishra\b", re.I), "Mr. A. Surender"),
+    (re.compile(r"\b97169\s*35695\b"), "9989671719"),
+    (re.compile(r"\b(?:Dr\.?\s+)?Anshu\s+Kumar\b", re.I), "Mr. A. Surender"),
+    (re.compile(r"\b63943\s*55001\b"), "9989671719"),
+)
+
+
+def _detect_hostel_side(question, history=None):
+    """Infer boys vs girls hostel solely from user turns (latest first)."""
+    user_turns = [question] + [
+        m.get("content", "")
+        for m in reversed((history or [])[-4:])
+        if isinstance(m, dict) and m.get("role") == "user"
+    ]
+    for text in user_turns:
+        if not text:
+            continue
+        has_girls = bool(re.search(r"\b(girls?|gh-?\d?|women|ladies)\b", text, re.I))
+        has_boys = bool(re.search(r"\b(boys?|bh-?\d?|men)\b", text, re.I))
+        if has_girls and not has_boys:
+            return "girls"
+        if has_boys and not has_girls:
+            return "boys"
+    return None
+
+
+def _apply_live_directory_postprocess(answer, question, history=None):
+    """Scrub obsolete 2023 hostel names and ensure current warden contact is present."""
+    if not answer:
+        return answer
+
+    for pattern, replacement in _OBSOLETE_WARDEN_REPLACEMENTS:
+        answer = pattern.sub(replacement, answer)
+
+    recent_ctx = f"{question} " + " ".join(
+        m.get("content", "") for m in (history or [])[-4:] if isinstance(m, dict)
+    )
+    if not re.search(
+        r"\b(hostel|warden|curfew|late|out-?pass|gate\s*pass|night\s*out|biometric|bh-?\d?|gh-?\d?)\b",
+        recent_ctx,
+        re.I,
+    ):
+        return answer
+
+    side = _detect_hostel_side(question, history)
+    compact_digits = re.sub(r"\s+", "", answer)
+    low = answer.lower()
+    if side == "girls" and ("shobha rani" not in low or "9701578799" not in compact_digits):
+        answer += "\n\n**Girls Hostel In-Charge:** Ms. S. Shobha Rani — Phone: 9701578799 (GH-1 Desk)."
+    elif side == "boys" and ("surender" not in low or "9989671719" not in compact_digits):
+        answer += "\n\n**Boys Hostel Manager:** Mr. A. Surender — Phone: 9989671719 (BH-2 Desk)."
+    return answer
 
 
 def _agentic_answer(question, history, profile):
