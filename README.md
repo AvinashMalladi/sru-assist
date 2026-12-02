@@ -1,40 +1,45 @@
-# SRU Assist — Agentic Student Handbook Chatbot
+# AURA (SRU Assist) — Agentic Student Handbook Chatbot
 
-**SRU Assist** is an *agentic RAG (Retrieval-Augmented Generation) chatbot* built for the
-SR University student portal (SRAAP). Students ask questions in natural language about
-credits, grading, CGPA, pass marks, attendance, examinations, promotion rules, hostels,
-fees, scholarships, dress code and other university policies — and the bot answers
-**exclusively and faithfully from the official Student Handbook PDFs**, always with
-**document + page citations**, falling back to a controlled web search only when the
-handbook has no answer.
+**AURA** (*Autonomous University RAG Agent*, shipped as **SRU Assist**) is a citation-grounded
+RAG chatbot built for the SR University student portal (SRAAP). Students ask questions in
+natural language about credits, grading, CGPA, pass marks, attendance, condonation,
+examinations, promotion rules, hostels, certificates, and campus contacts — and AURA answers
+**strictly from official SR University handbooks and cohort regulations**, always with
+**document + page citations**, actionable contact CTAs, and live personnel directory overrides.
 
-This repository is a **fully self-contained project**: it ships the retrieval engine, the
-LLM agent loop, the Flask API, an embeddable vanilla-JS chat widget, a mock portal for
-demos, an evaluation harness, and one-click deploy configuration. Zip the folder, set one
-API key, and it runs anywhere.
+This repository is a **self-contained production-ready project**: it ships the hybrid
+retrieval engine, LLM failover client (Gemini + OpenRouter), deterministic triage layers,
+Flask API with SQLite conversation persistence, an embeddable vanilla-JS widget with SRU
+footer branding, a sanitized demo portal (`demo/index.html`), 60 automated tests,
+evaluation harnesses, and Render deploy configuration.
 
 ```
- Student question (portal widget / API)
+ Student question + optional htno / session_id / profile (widget / API)
         │
         ▼
- ┌─────────────────────────────────────────────┐
- │  Flask  POST /api/chat  →  agent/core.py    │  (app.py)
- └─────────────────────────────────────────────┘
+ ┌──────────────────────────────────────────────────────────────┐
+ │  Flask  POST /api/chat  (IP rate-limit + SQLite persistence) │  (app.py)
+ └──────────────────────────────────────────────────────────────┘
         │
-        ├─ 1► AUTO-RETRIEVE  top-K handbook chunks  (pure-Python BM25, no vector DB)
-        │      • two-stage retrieval: BM25 recall → exact query-phrase promotion
-        │      • intent-based multi-document routing (Handbook 2026-27 vs R23)
-        │      • compound/contact normalization: "Wi-Fi"↔"wifi", "sru.edu.i\n"→".in"
-        │      • query-side synonym expansion ("internet not working" → wifi rows)
+        ├─ 0► DETERMINISTIC TRIAGE (zero LLM cost):
+        │      • Scope & prompt-injection guard (agent/scope_guard.py)
+        │      • 10-digit enrollment decoder → cohort R23/R24/R25 routing (agent/roll_decoder.py)
+        │      • Student slang & regional typo normalizer (agent/normalize.py)
+        │      • Live personnel directory lookup & club counter (agent/contacts.py, agent/counts.py)
+        │      • Boys/Girls hostel & branch clarify pre-pass (agent/clarify.py)
         │
-        ├─ 2► FAST MODE (default, 1 LLM call): answer grounded directly on context
-        │      AGENT MODE (AGENT_MODE=agent): LLM tool loop up to AGENT_MAX_STEPS:
-        │      • search_handbook(query)  more retrieval on demand
-        │      • calculator(expr)       safe CGPA / percentage arithmetic
-        │      • search_web(query)      Tavily fallback ONLY if handbook lacks it
+        ├─ 1► AUTO-RETRIEVE  1,421 chunks across 4 volumes / 660 pages  (agent/retriever.py)
+        │      • Two-stage BM25 + exact query-phrase promotion + optional Gemini dense re-ranking
+        │      • Cohort-routed sub-indexes (Handbook 2026-27, R23, R24, R25)
+        │      • Multi-turn conversational reformulation (history[-4:])
         │
-        └─ 3► Grounded answer in chat-safe markdown  +  document & page citations
-              e.g.  "(Handbook 2026-27 p. 34)"  or  "(R23 Handbook p. 57)"
+        ├─ 2► FAST MODE (default, 1 LLM call via Gemini / OpenRouter failover)
+        │      AGENT MODE (AGENT_MODE=agent): tool loop up to AGENT_MAX_STEPS:
+        │      • search_handbook(query), calculator(expr), optional search_web(query)
+        │
+        └─ 3► Post-processing + grounded answer + citations + contextual CTA
+               • Scrub obsolete 2023 hostel contacts & enforce active warden info
+               • Sorted citations, e.g. "(Handbook 2026-27 p. 34)" / "(R23 Handbook p. 57)"
 ```
 
 ---
@@ -79,11 +84,13 @@ Built by the SRU student project team (2026). Each bullet maps to a commit in `g
 | 8 | **Multi-document + intent routing** | Second regulation added — **R23 B.Tech Handbook** (238 pages) — with per-document indexes, intent-based routing (name a regulation → search only that doc; comparison → split; else default to current handbook), `(R23 Handbook p. N)` citations. Eval expanded to **27 golden cases @ 93% → 100% hit-rate**. |
 | 9 | **100% retrieval hit-rate** | Two-stage retrieval: BM25 recall + **exact query-phrase promotion** and **compound-word normalization** — e.g. "non-credit" matches the PDF's "noncredit", across *any* hyphenated pair, not just known ones. Final baseline: **100% hit-rate @ top-6, MRR 0.76** across all 27 cases. |
 | 10 | **Contact/wifi fixes + clean data** | Three coordinated fixes for the "is it even in the handbook?" failure class: **generic hyphen/compound tokenization** (any `word-word` emits both split + joined forms, so "Wi-Fi"↔"wifi"), **contact-directory chunking** (email+mobile paragraphs split into ≤400-char row groups so "Who do I contact for Wi-Fi?" hits the Wi-Fi row instead of a 1500-char contact dump), **query-side synonym expansion** ("not working"/"internet" widen to the handbook's exact wording), plus a **PDF text repair** that rejoins emails the PDF split across lines (`g.rajeshwarreddy@sru.edu.i\n` → `@sru.edu.in`). Golden set now **29 cases; baseline 100% hit-rate @ top-6, MRR 0.79**. |
+| 11 | **Cohort coverage (R24 & R25) + Roll Decoder + Normalizer** | Added R24 (238 pp) and R25 (98 pp) handbooks alongside auto-discovery (`1,421` total chunks across `660` pages), 10-digit enrollment number decoder (`agent/roll_decoder.py`), 60+ term slang/regional normalizer (`agent/normalize.py`), deterministic club counter (`agent/counts.py`), and prompt-injection guard (`agent/scope_guard.py`). |
+| 12 | **Live Contacts Overlay, CTAs, SQLite Persistence & Dual LLM** | Added live directory overrides (`agent/contacts.py`, `POST /api/sync`), actionable `mailto:`/`tel:` CTAs (`agent/cta.py`), stdlib SQLite WAL history (`GET/DELETE /api/history`, `agent/db.py`), dual Gemini + OpenRouter failover (`agent/llm.py`), and optional Gemini embedding re-ranking (`data/embeddings.json`). |
+| 13 | **Multi-Turn Hostel Safety, UI Branding & 60-Test Suite** | Enforced user-turn hostel disambiguation and obsolete-warden scrubbing (`agent/core.py`), branded the widget footer with `/static/sru-logo.png` (`Powered by [logo] Student Ambassador` + bold **Dr. Sheshikala Martha**), sanitized `demo/index.html` to **Demo Student**, and verified **60/60 pytest** tests. |
 
-**Current baseline:** `100% hit-rate @ top-6 · MRR 0.79` on **29 golden questions**
-spanning BOTH regulations (measured: 29/29, retrieval-only eval, one BM25 pass takes
-~10 ms; full index = 690 chunks). Remaining headroom is semantic paraphrase — the
-motivation for hybrid embedding retrieval (roadmap).
+**Current benchmarks:**
+- **29-case retrieval golden set (`scripts/run_eval.py`):** `100% hit-rate @ top-6 · MRR 0.79`
+- **33-case full AURA benchmark (`scripts/evaluate_benchmark.py` / `data/golden_eval_results.json`):** `96.04%` semantic similarity, `100%` citation precision, `100%` factual accuracy, **`98.62%` composite score** across **1,421 chunks** (`660` total pages).
 
 ---
 
@@ -93,11 +100,11 @@ motivation for hybrid embedding retrieval (roadmap).
 cd sru-chatbot
 pip install -r requirements.txt
 
-# one-time: copy .env.example -> .env and add your OPENROUTER_API_KEY
+# one-time: copy .env.example -> .env and add GEMINI_API_KEY and/or OPENROUTER_API_KEY
 python app.py
 ```
 
-Open **http://localhost:5000** → the mock student portal loads → click the **💬** bubble
+Open **http://localhost:5000** → the mock student portal (**Demo Student**) loads → click the **💬** bubble
 (bottom-right). The API runs on the same port.
 
 `requirements.txt` is intentionally tiny (5 packages): `flask`, `openai`, `requests`,
@@ -126,17 +133,25 @@ Open **http://localhost:5000** → the mock student portal loads → click the *
    └─3► answer + page citations (+ mode / tool_calls / latency_ms metadata)
 ```
 
-**Module map** — each request flows through exactly these pieces:
+**Module map** — each request flows through these pieces:
 
 | Layer | File | Responsibility |
 |---|---|---|
-| HTTP | `app.py` | Routes (`/api/chat`, `/api/health`, `/api/suggestions`, `/api/sync`), CORS, static + demo, request validation (message 1–1000 chars), `latency_ms` measurement |
-| Agent | `agent/core.py` | `run_agent()` → clarify pre-pass, then fast or agentic path; auto-RAG context injection; trash-history trimming; tool-call-echo defence; citation harvesting; the grounded-answer safety net |
+| HTTP | `app.py` | Routes (`/api/chat`, `/api/history`, `/api/health`, `/api/suggestions`, `/api/sync`), CORS, IP rate-limiting (25/min), validation (1–1000 chars), timing metrics |
+| Agent | `agent/core.py` | `run_agent()` → scope guard, roll detection, directory lookup, clarify/count pre-passes, fast/agentic paths, hostel warden post-processing, CTAs, cache, grounded fallback |
+| Scope Guard | `agent/scope_guard.py` | Rejects off-topic queries & prompt-injection/jailbreak probes at zero LLM cost |
+| Roll Decoder | `agent/roll_decoder.py` | Parses 10-digit SRU enrollment numbers into cohort/regulation (`R23`, `R24`, `R25`) and degree metadata |
+| Normalizer | `agent/normalize.py` | Rewrites 60+ campus slang/typographical/regional phrasing patterns to official handbook terminology |
+| Directory | `agent/contacts.py` | Live personnel directory overlay (`data/contacts_override.json`) with predecessor tracking |
+| Counter | `agent/counts.py` | Deterministic regex/table resolver for `"how many clubs"` queries |
 | Clarify | `agent/clarify.py` | Deterministic, zero-LLM ambiguity check (Boys/Girls hostel, programme/branch) → `mode:"clarify"` + `options` chips |
-| Retrieval | `agent/retriever.py` | PDF/URL/manifest ingestion, page-marked text files, chunking (incl. contact tables), tokenizer+stemmer, BM25 indexes, doc routing, query expansion, phrase rerank |
-| Tools | `agent/tools.py` | Tool JSON schemas + safe implementations (search / calculator / search_web) |
-| Prompts | `agent/prompts.py` | `SYSTEM_PROMPT` (agent), `FAST_SYSTEM_PROMPT` (tool-free), `FALLBACK_PROMPT` (safety net); all forbid claiming absence from missing context |
-| LLM | `agent/llm.py` | Thin OpenAI-compatible wrapper around OpenRouter (one client, timeout from `LLM_TIMEOUT`) |
+| Retrieval | `agent/retriever.py` | Multi-doc PDF/URL/manifest ingestion, email-break repair, chunking incl. contact tables, BM25 indexes, doc routing, phrase rerank, optional Gemini dense similarity |
+| CTA | `agent/cta.py` | Attaches actionable `mailto:` / `tel:` draft payloads when queries require contacting campus offices |
+| Persistence | `agent/db.py` | Stdlib `sqlite3` (WAL mode) storage (`data/conversations.db`) for `htno` / `session_id` history |
+| Tools | `agent/tools.py` | Tool JSON schemas + safe implementations (`search_handbook` / `calculator` / `search_web`) |
+| Prompts | `agent/prompts.py` | `SYSTEM_PROMPT`, `FAST_SYSTEM_PROMPT`, `FALLBACK_PROMPT` with strict grounding & personnel overrides |
+| LLM | `agent/llm.py` | OpenAI-compatible wrapper supporting **Gemini** primary (`GEMINI_API_KEY`) & **OpenRouter** failover (`OPENROUTER_API_KEY`), `<think>` stripping |
+| Metrics | `agent/metrics.py` | Lightweight percentile calculations (`calculate_percentile`) |
 | Config | `agent/config.py` | Tiny `.env` loader (no `python-dotenv` dependency) |
 | Suggestion ranker | `agent/stats.py` | Recency-decayed topic bandit → `data/query_stats.json` → widget chips |
 
@@ -148,22 +163,16 @@ exception. Full mode ladder in [Agentic loop & tools](#agentic-loop--tools).
 
 ---
 
-## Model & rate limits (OpenRouter)
+## Model & rate limits (Gemini & OpenRouter)
 
-The only external dependency is one LLM call. Everything below is configured via
-environment variables (`.env`), never hard-coded.
+`agent/llm.py` supports **Google Gemini** (`GEMINI_API_KEY` → defaults to `gemini-3.1-flash-lite`) as the primary low-latency provider when configured, and falls back seamlessly across **OpenRouter** (`OPENROUTER_API_KEY` → defaults to `nvidia/nemotron-3-ultra-550b-a55b:free` and `FALLBACK_MODELS`). Everything is configured via environment variables (`.env`), never hard-coded.
 
-### Default model
+### Default models
 
-| Property | Value |
-|---|---|
-| Model ID | `nvidia/nemotron-3-ultra-550b-a55b:free` (`.env` key `MODEL_NAME`) |
-| Why | Free ($0/token), strong reasoning, **tool-calling supported** (unusual for free tiers), top free model on OpenRouter by traffic |
-| Architecture | NVIDIA **Nemotron 3 Ultra** — open MoE, hybrid Transformer-Mamba, **55B active / 550B total** |
-| Context window | up to **1M tokens** |
-| Max completion | up to **65,536 tokens** (we cap it at `MAX_TOKENS=700` ourselves) |
-| Release | Jun 4, 2026 |
-| Endpoint | `https://openrouter.ai/api/v1` (OpenAI-compatible) |
+| Provider | Model ID | Notes |
+|---|---|---|
+| **Gemini (primary if `GEMINI_API_KEY` set)** | `gemini-3.1-flash-lite` | Fast response speed, OpenAI-compatible Gemini endpoint (`generativelanguage.googleapis.com/v1beta/openai/`) |
+| **OpenRouter (default fallback / free tier)** | `nvidia/nemotron-3-ultra-550b-a55b:free` (`OPENROUTER_API_KEY`) | Free ($0/token), strong reasoning, **tool-calling supported**, auto-failover across `FALLBACK_MODELS` (`nemotron-3.5-lightning:free`, `ling-3.2-flash:free`, `gemini-3.1-flash-lite`) |
 
 ### Free-tier rate limits (the RPM / RPD the README warns about)
 
@@ -220,25 +229,21 @@ ID numbers or contact details).
 
 ## Retrieval engine
 
-Files: `agent/retriever.py` (all logic), built on text extracted by `pypdf` (lazy,
-on first load, per document). One BM25 search pass over the full 690-chunk index takes
-**~10 ms** — no model downloads, no GPU, deterministic.
+Files: `agent/retriever.py` (810 lines), built on text extracted by `pypdf` (lazy, on first
+load per document). Pure-Python BM25 retrieval over the **1,421-chunk index** runs in
+**~0.55 ms** in memory — deterministic and zero external vector-DB fees. When
+`GEMINI_API_KEY` and `data/embeddings.json` are available, dense cosine similarity
+re-ranking interleaves with BM25 + phrase promotion cleanly.
 
 **Pipeline (per document in `data/`):**
 
 1. **Extract** — `extract_pdf()` opens the PDF with `pypdf`, runs `_repair_email_breaks()`
-   over each page's raw text (rejoins addresses the PDF text layer split across lines,
-   e.g. `g.rajeshwarreddy@sru.edu.i\n` → `@sru.edu.in`, only when the combined tail is a
-   known TLD such as `.in`/`.com`), then writes `data/<slug>.txt` with
-   `===== PAGE <n> =====` markers. Plain text / JSON re-export can skip the PDF entirely —
-   see [Portal integration](#real-portal-integration).
-2. **Chunk** — `split_page()` joins paragraphs (split on blank lines) into chunks of
-   ≤ `MAX_CHUNK_CHARS = 1400` chars; paragraphs longer than `1.5 ×` are hard-split at the
-   last space ≥ 400 chars in. **Contact-directory paragraphs** (an email address *and* a
-   10-digit mobile number in the same paragraph) are instead broken into small row groups
-   of ≤ `CONTACT_TARGET_CHARS = 400`, so one "service → person → phone → email" entry is
-   never drowned by a ~1500-char dump of every contact on the page. Total: **690 chunks**
-   (Handbook 2026-27 = 344, R23 = 346).
+   over each page's raw text (rejoins addresses split across lines, e.g. `@sru.edu.i\n` →
+   `@sru.edu.in`), and writes `data/<slug>.txt` with `===== PAGE <n> =====` markers.
+2. **Chunk** — `split_page()` joins paragraphs into chunks of ≤ `MAX_CHUNK_CHARS = 1400`
+   chars, while **contact-directory paragraphs** (email + 10-digit mobile) are split into
+   ≤ `CONTACT_TARGET_CHARS = 400` row groups. Total across all 4 volumes: **1,421 chunks**
+   (`Handbook 2026-27` = 344, `R23 Handbook` = 346, `R24 Handbook` = 346, `R25 Handbook` = 385).
 3. **Tokenize + stem** — `tokenize()` lowers the text, extracts `[a-z0-9]+(-[a-z0-9]+)*`
    units, and emits **both halves *and* the hyphenless whole** of every two-part compound
    (`Wi-Fi`→`wifi,wi,fi`, `re-evaluation`→`re,evaluation,reevaluation`,
@@ -273,12 +278,10 @@ on first load, per document). One BM25 search pass over the full 690-chunk index
   (deduped), then packaged with `format_hits()` into blocks headed
   `[<label> · page <n>]` plus a matching citation list.
 
-**Why BM25 and not a vector DB?** BM25 over ~690 chunks is instantaneous (~10 ms),
-deterministic, needs no model downloads or GPU, and has zero heavy dependencies. The
-retriever exposes one stable interface — `get_retriever().search(query, top_k)` and
-`format_hits(query, top_k)` — so a future embedding/FAISS/Chroma upgrade touches one
-file. `rebuild()` drops the cached index and is called by `/api/sync` when the portal
-pushes refreshed content.
+**Why BM25 + optional dense re-ranking over an external vector DB?** Pure-Python BM25
+over ~1,421 chunks is instantaneous (~0.55 ms), deterministic, requires zero GPU/database
+hosting, and exposes one stable interface (`get_retriever().search(query, top_k)` and
+`format_hits(query, top_k)`). `rebuild()` drops the cached index and is called by `/api/sync`.
 
 ---
 
@@ -336,26 +339,19 @@ instruction and returns a helpful non-answer as the last resort.
 
 ## Multi-document support
 
-More than one regulation can live side by side:
+Four regulatory volumes are indexed side by side (via `DOC_SOURCES` + automatic discovery
+of `R24`/`R25` PDFs inside `data/`):
 
-| Document | Pages | Applies to |
-|---|---|---|
-| `data/student_handbook.pdf` → "Handbook 2026-27" | 86 | students admitted 2026-27 onward |
-| `data/R23_BTECH_20240322.pdf` → "R23 Handbook" | 238 | older regulation (2023-24 admits) |
+| Document | Pages | Chunks | Applies to |
+|---|---|---|---|
+| `data/student_handbook.pdf` → `"Handbook 2026-27"` | 86 | 344 | general institutional rules (2026–27) |
+| `data/R23_BTECH_20240322.pdf` → `"R23 Handbook"` | 238 | 346 | 2023 admission cohort (`23…`) |
+| `data/R24_BTECH_20240322.pdf` → `"R24 Handbook"` | 238 | 346 | 2024 admission cohort (`24…`) |
+| `data/R25_BTECH_20260808.pdf` → `"R25 Handbook"` | 98 | 385 | 2025 admission cohort (`25…`) |
 
-Adding another document is one line in `DOC_SOURCES` (register file + citation label);
-
-```python
-DOC_SOURCES = [
-    {"file": "student_handbook.pdf",   "label": "Handbook 2026-27"},
-    {"file": "R23_BTECH_20240322.pdf", "label": "R23 Handbook"},
-    {"file": "<new>.pdf",              "label": "<Label>"},
-]
-```
-
-Text extraction is automatic on next start. The system prompt tells the model the
-differences between regulations must be surfaced explicitly ("give each document's rule
-with its own citation"). Citations always name the document: `(R23 Handbook p. 57)`.
+When a student provides a 10-digit roll number (`2303A51042`) or names a regulation,
+`agent/roll_decoder.py` and `agent/retriever.py` route queries automatically to the
+corresponding handbook and cite its exact label + page, e.g. `(R23 Handbook p. 57)`.
 
 ---
 
@@ -430,20 +426,23 @@ Base URL: `http://localhost:5000` (dev) · `https://sru-assist.onrender.com` (li
 `mode` is one of the [ladder](#mode-ladder-what-mode-can-report). `latency_ms` measures the
 full server round-trip including the LLM call.
 
+**`GET /api/history`** & **`DELETE /api/history`** — query `?htno=...` or `?session_id=...`
+to retrieve or clear saved conversation turns persisted in `data/conversations.db` (SQLite WAL).
+
 **`GET /api/suggestions`** → `{ "suggestions": ["Promotion rules", "…"] }`,
 takes `?limit=` (default 3) → top topic labels by recency-decayed popularity.
 
 **`GET /api/health`** → `{ "status": "ok", "model": "<id>" }`.
 
-**`POST /api/sync`** — portal-push content ingestion (no PDFs shipped). Body is a JSON
-manifest (`{"label": …, "sections": [{"page": 5, "text": "…"}]}`) or a `{"url": …}`
-pointer; when `SYNC_TOKEN` is set it requires `Authorization: Bearer <token>` (or
-`X-Sync-Token`). On success the backend writes a page-marked text file,
-registers it in `data/documents.json` (survives restarts), and rebuilds the index
-immediately. Returns `{"ok": true, "label": …, "chunks": …, "source": …}`.
+**`POST /api/sync`** — portal-push content ingestion & live personnel updates. Accepts
+either a handbook JSON manifest (`{"label": …, "sections": […]}` / `{"url": …}`) to
+update `data/documents.json` and rebuild the index, or `{ "type": "personnel_update",
+"position_id": …, "name": …, "phone": … }` to update `data/contacts_override.json`.
+Requires `Authorization: Bearer <token>` (or `X-Sync-Token`) when `SYNC_TOKEN` is set.
 
-Errors: `400 {"error": "message is required"}` / `"message too long (max 1000 chars)"`.
-Out-of-scope questions are politely refused. Full contract in `docs/API.md`.
+Errors: `400 {"error": "message is required"}` / `"message too long (max 1000 chars)"`,
+`429` when exceeding `25 req/min` per IP. Out-of-scope / prompt-injection queries are
+refused cleanly (`mode: "scope_restricted"`). Full contract in `docs/API.md`.
 
 Any stack (PHP, Node, Java…) can integrate — it's stateless HTTP + JSON.
 
@@ -451,56 +450,54 @@ Any stack (PHP, Node, Java…) can integrate — it's stateless HTTP + JSON.
 
 ## Embeddable widget
 
-`static/widget.js` — **dependency-free vanilla JS** (~400 lines). Drop two tags into any
+`static/widget.js` — **dependency-free vanilla JS** (~885 lines). Drop two tags into any
 page:
 
 ```html
 <script>
   window.SRU_CHAT = {
     apiUrl: "https://sru-assist.onrender.com",  // optional; defaults to its own origin
-    botName: "SRU Assist",
-    welcome: "Hi! I'm SRU Assist 🤖 …",
+    botName: "AURA",
+    welcome: "Hi! I'm AURA 🤖 …",
   };
 </script>
-<script src="https://sru-assist.onrender.com/static/widget.js"></script>
+<script src="https://sru-assist.onrender.com/static/widget.js?v=2.3"></script>
 ```
 
-Features: floating 💬 bubble + panel (460px, brand gradient), mini-markdown renderer with
-LaTeX cleanup, citation chips (`📖 Handbook 2026-27 p.34`), typing indicator, chat-gathered
-profile memory (no settings icon), dynamic suggestion chips, one-tap clarify chips
-(hostel/programme/branch/semester/year), safe escaping
-(escape-first before any markup), Enter-to-send, busy/disabled handling, and a graceful
-"can't reach server" message. All CSS is injected as a namespaced stylesheet; the widget
-is safe against sandboxed content because it escapes before rendering.
+Features:
+- Floating 💬 bubble + panel (`460px`, SRU brand gradient `#23468A` → `#3E6BC0`)
+- Mini-markdown renderer (tables, bold, italic, lists, LaTeX cleanup) with escape-first XSS safety
+- Citation chips (`📖 Handbook 2026-27 p.34`), one-tap clarify chips, dynamic suggestion chips
+- Student profile & conversation continuity stored in `localStorage` (`htno`, `session_id`)
+- Interactive **Stop** button (`AbortController`) to cancel in-flight requests
+- Actionable CTA modals & buttons (`mailto:` / `tel:`) for certificates and complaints
+- Branded widget footer displaying `Powered by` + SRU logo (`/static/sru-logo.png`) + **Student Ambassador**, and scrolling guidance credit `Developed by students under the guidance of **Dr. Sheshikala Martha**`
+
+The local mock portal (`demo/index.html`) runs with an anonymized **Demo Student** header, live cohort roll-number switcher buttons, and one-click demo scenarios.
 
 ---
 
 ## Evaluation & quality
 
-`tests/golden_set.json` holds **29 real student questions** across both regulations
-(`top_k=6` default), each annotated with `expect_pages` — the handbook pages that *must*
-be retrieved. Score it any time:
+1. **Automated test suite (`60` tests):**
+   ```bash
+   python -m pytest tests/ -q
+   ```
+   Covers API edge cases, SQLite persistence, roll decoding, CTA drafting, contacts directory overrides, performance percentiles, and multi-turn hostel warden loopholes (`60 passed`).
 
-```bash
-python scripts/run_eval.py            # retrieval-only, fast, no API cost
-python scripts/run_eval.py --k 8      # widen retrieval window
-python scripts/run_eval.py --full     # also runs the live agent and checks citations
-```
+2. **Retrieval golden set (`29` questions in `tests/golden_set.json`):**
+   ```bash
+   python scripts/run_eval.py            # retrieval-only, fast, no API cost
+   python scripts/run_eval.py --k 8      # widen retrieval window
+   python scripts/run_eval.py --full     # runs live agent and checks citations
+   ```
+   Baseline: **100% hit-rate @ top-6 · MRR 0.79** (exit code fails under 80%).
 
-**Baseline (current): 100% hit-rate @ top-6 · MRR 0.79** (29/29). Coverage spans pass
-marks, grade scales, SGPA/CGPA, F-grade & I-grade handling, promotion rules, attendance /
-condonation, graduation credits, malpractice (CPAM), summer semester, re-evaluation,
-dress code, hostel, scholarships, anti-ragging, library, exam fees, ID cards, mentoring,
-plus the **wifi-contact** case ("Who do I contact for Wi-Fi problems?" → page 6, added
-with the contact-directory fix) — and R23-specific cases (professional/open electives,
-honors & minor, non-credit courses, grading scale).
-
-Three cases sit on the top-6 edge (`total-credits` rank 5, `revaluation` rank 5,
-`scholarship` rank 6) — treat them as the fragile frontier; any retrieval change must
-re-measure them.
-
-The harness is **CI-friendly**: exit code fails under 80% hit-rate. Eval is a **training
-dojo before deployment** — any retrieval/prompt change must be measured against it.
+3. **Full end-to-end benchmark (`33` cases in `data/golden_eval_dataset.json`):**
+   ```bash
+   python scripts/evaluate_benchmark.py
+   ```
+   Recorded results in `data/golden_eval_results.json`: **96.04% semantic similarity**, **100% citation precision**, **100% factual accuracy**, **98.62% composite quality score**.
 
 ---
 
@@ -626,58 +623,60 @@ Production checklist (details in `PRODUCTIONIZATION.md`):
 
 | Env var | Required | Default | Meaning |
 |---|---|---|---|
-| `OPENROUTER_API_KEY` | yes | — | OpenRouter key (never commit) |
-| `MODEL_NAME` | no | `nvidia/nemotron-3-ultra-550b-a55b:free` | Any OpenRouter / OpenAI-compatible model id — **swap for a fast model to hit 2–3 s latency** (see rate limits above for the `:free` caps) |
+| `GEMINI_API_KEY` | yes (or OpenRouter) | — | Primary Google Gemini key (also enables optional semantic embedding re-rank) |
+| `OPENROUTER_API_KEY` | yes (fallback) | — | OpenRouter key for fallback/open models (never commit) |
+| `MODEL_NAME` | no | `gemini-3.1-flash-lite` (Gemini) / `nvidia/nemotron-3-ultra-550b-a55b:free` (OpenRouter) | Any OpenAI-compatible model ID |
 | `AGENT_MODE` | no | `fast` | `fast` = 1 LLM call per question; `agent` = multi-step tool loop |
 | `AGENT_MAX_STEPS` | no | `4` | Tool rounds when `AGENT_MODE=agent` |
-| `AUTO_CONTEXT_TOP_K` | no | `4` | Handbook chunks injected into the prompt (lower = faster) |
-| `MAX_TOKENS` | no | `700` | Answer generation cap (lower = faster) |
-| `LLM_TIMEOUT` | no | `90` | Seconds before a hung LLM call falls back |
+| `AUTO_CONTEXT_TOP_K` | no | `4` | Handbook chunks injected into the prompt |
+| `MAX_TOKENS` | no | `700` / `4096` | Answer generation cap |
+| `LLM_TIMEOUT` | no | `8` (in code) / `.env` override | Seconds before an LLM call times out and fails over |
 | `TAVILY_API_KEY` | no | — | Enables `search_web` fallback (agent mode) |
 | `ENABLE_WEB_SEARCH` | no | `true` | `false` → handbook-only answers |
-| `SYNC_TOKEN` | no | — | Requires `Bearer` header on `POST /api/sync` |
+| `SYNC_TOKEN` | no | — | Requires `Bearer` / `X-Sync-Token` header on `POST /api/sync` |
+| `DB_PATH` | no | `data/conversations.db` | Path to SQLite history database |
 | `OPENROUTER_BASE_URL` | no | `https://openrouter.ai/api/v1` | Point at OpenAI/Azure/Ollama to switch providers |
 | `PORT` / `FLASK_PORT` | no | `5000` | Bind port |
 
 `.env` is auto-loaded by `agent/config.py` (no python-dotenv needed). See `.env.example`.
 
-`/api/chat` responses include `latency_ms` for benchmarking latency changes.
+`/api/chat` responses include `latency_ms`, `retrieval_ms`, and `llm_ms` for benchmarking.
 
 ---
 
 ## Project layout
 
 ```
-app.py                 Flask routes (chat/health/suggestions/sync), CORS, static + demo
+app.py                      Flask routes (/api/chat, /api/history, /api/suggestions, /api/health, /api/sync), CORS, rate limit
 agent/
-  core.py              agent loop: clarify pre-pass, fast single-call default, agentic
-                       toolbox, fallbacks, auto-RAG context, tool-call echo defence
-  clarify.py           deterministic clarify pre-pass (hostel gender / branch) - zero LLM cost
-  retriever.py         PDF/URL/manifest ingestion, email-break repair, chunking incl.
-                       contact tables, tokenizer+stemmer, BM25, two-stage rerank, routing,
-                       query expansion
-  tools.py             tool JSON schemas + implementations (search/calculator/search_web)
-  prompts.py           system prompt: grounding, citations, clarify rules, format rules,
-                       "missing context ≠ absent" honesty rule
-  llm.py               OpenAI-compatible client wrapper (OpenRouter, LLM_TIMEOUT)
-  config.py            tiny .env loader
-  stats.py             topic-bandit suggestion ranking → chips
-static/widget.js       embeddable chat widget (vanilla JS, zero deps)
-demo/index.html        mock SRAAP portal for demos/screenshots (widget wired in)
-data/                  handbook PDFs + extracted text + runtime state
-                       (query_stats.json, documents.json); PDFs + .txt are tracked
-tests/golden_set.json  29 golden Q&A cases (both regulations, top_k=6)
-scripts/
-  run_eval.py          retrieval + full-pipeline scoring (CI exit code)
-  check_clarify.py     no-cost clarification probes for agent/clarify.py
-  extract_handbook.py  rebuild /<slug>.txt from PDFs
-docs/
-  API.md              integration contract
-  PORTAL_INTEGRATION.md  widget embed + on-demand handbook fetch (no bundled PDFs)
-ARCHITECTURE.md        design decision record (D1…D15)
-PRODUCTIONIZATION.md   university-infra upgrade path
-render.yaml            Render Blueprint (deploy-ready)
-requirements.txt       5 dependencies only
+  core.py                   Orchestration: scope guard, roll decoder, contacts/counts triage, clarify, fast/agentic paths, hostel post-processing, CTAs
+  retriever.py              Multi-doc PDF/URL/sync ingestion, chunking, BM25 + optional dense cosine re-rank
+  contacts.py               Live directory overlay + data/contacts_override.json updates
+  roll_decoder.py           10-digit SRU enrollment number decoder & R23/R24/R25 routing
+  cta.py                    Contextual mailto:/tel: action generator
+  counts.py                 Deterministic university/department club counter
+  clarify.py                Deterministic clarify pre-pass (Boys/Girls hostel, branch)
+  normalize.py              Campus slang, typo & Telugu-English query normalizer
+  scope_guard.py            Off-topic & prompt-injection guard
+  db.py                     Stdlib SQLite WAL history & profile store
+  tools.py                  search_handbook, calculator, search_web
+  prompts.py                System prompts, grounding & active directory overrides
+  llm.py                    Gemini primary + OpenRouter failover client
+  metrics.py                Percentile latency utilities
+  config.py                 Zero-dependency .env loader
+  stats.py                  Topic-bandit suggestion ranking → data/query_stats.json
+static/
+  widget.js                 Embeddable vanilla JS chat widget (Stop button, CTA modal, footer branding)
+  sru-logo.png              Footer SRU logo asset
+demo/index.html             Mock SRAAP portal ("Demo Student", widget v=2.3)
+data/                       4 handbook PDFs + .txt, embeddings.json, contacts_override.json, query_stats.json, conversations.db
+tests/                      7 pytest files (60 tests) + golden_set.json (29 cases)
+scripts/                    run_eval.py, evaluate_benchmark.py, benchmark.py, extract_handbook.py, sync_directory.py, create_backup.py
+docs/                       API.md & PORTAL_INTEGRATION.md
+ARCHITECTURE.md             Design decision record
+PRODUCTIONIZATION.md        University-infrastructure upgrade path
+render.yaml                 Render Blueprint (deploy-ready)
+requirements.txt            5 pip dependencies only
 ```
 
 ---
@@ -686,25 +685,28 @@ requirements.txt       5 dependencies only
 
 (Full record in `ARCHITECTURE.md`.)
 
-- **D1 · BM25 first, vector DB later** — instant (~10 ms over 690 chunks), deterministic,
-  zero heavy deps; one `search()` interface for a clean swap to embeddings later. Measured
-  payoff: 100% hit-rate @6 with the two-stage improvement; remaining headroom =
-  semantic paraphrase.
-- **D1b · Intent-based multi-document routing** — merging regressions blindly dropped
-  accuracy to 81%; routing by named regulation restored and beat the single-doc baseline.
+- **D1 · BM25 first, optional dense re-ranking without a vector DB** — instant (~0.55 ms over
+  1,421 chunks), deterministic, zero heavy ML deps; blends with precomputed Gemini cosine
+  similarity (`data/embeddings.json`) behind the same `search()` interface. Measured
+  payoff: 100% hit-rate @6 on the 29-case retrieval golden set and 98.62% composite quality on the
+  33-case benchmark.
+- **D1b · Intent-based multi-document routing** — merging regulations blindly dropped
+  accuracy to 81%; cohort/regulation routing (using `agent/roll_decoder.py` + `DOC_SOURCES`)
+  keeps each batch's answers accurate.
 - **D1c · Two-stage phrase promotion** — BM25 alone buries long table pages that hold the
   true answer; exact adjacent-pair promotion rescues them (preserving recall).
 - **D2 · Always retrieve before generating (auto-RAG)** — answers are grounded by
   construction, not by hoping the model asks for context.
-- **D3 · Agentic tool-calling with hard fallbacks** — free-tier models may lack tool
-  support; every call is wrapped so failure ⇒ grounded direct answer. Reliability over
-  purity for students.
-- **D4 · Clarify-then-personalize** — one clarifying question max; profile injected into
-  the system prompt. Killed the worst bug class (B.Tech rules applied to BBA students).
+- **D3 · Dual-provider LLM failover & hard fallbacks** — supports Gemini + OpenRouter with
+  automatic fallback across `FALLBACK_MODELS` and `_grounded_answer` recovery. Reliability
+  over purity for students.
+- **D4 · Clarify-then-personalize** — one clarifying question max; profile (plus 10-digit
+  roll-number cohort) injected into the system prompt. Killed cross-cohort rule mix-ups.
 - **D5 · Citations are a contract** — pages flow from chunk metadata, returned as JSON,
   so any UI renders source chips and evaluators verify grounding mechanically.
-- **D6 · Statelessness** — history rides with each request; drops into any portal without
-  touching identity systems; horizontal scaling needs no shared state.
+- **D6 · Stateless API + optional SQLite continuity** — history rides with each request
+  and optionally persists to local SQLite WAL (`data/conversations.db`, `/api/history`)
+  without requiring external DB servers.
 - **D7 · Chat-safe formatting** — LaTeX banned in prompts + mini-markdown renderer with
   LaTeX cleanup as a second net.
 - **D8 · Topic-bandit suggestion ranking** — typed questions are folded onto fixed
@@ -749,22 +751,18 @@ requirements.txt       5 dependencies only
   (e.g. "Internet not working, where to report it?") retrieve it at rank ~7 in testing,
   outside the top-6 window. The synonym map covers the common phrasings; more expansion
   or embedding retrieval would close the rest.
-- **Semantic paraphrase** — BM25 is keyword-based; rephrasings may miss. Roadmap: hybrid
-  BM25 + embedding retrieval (FAISS/Chroma behind the existing `search()` interface).
-- **PDF extraction quality** — complex tables can flatten during text pull (the grading
-  table survives; others need visual QA per document; email line-breaks were a real
-  example now fixed). Portal-pushed JSON manifests (`/api/sync`) keep original structure
-  and avoid this entirely.
+- **Semantic paraphrase without Gemini key** — when `GEMINI_API_KEY` is unset, dense
+  re-ranking (`_semantic_search`) disables safely and relies strictly on pure-Python
+  BM25 + synonym expansion (`agent/normalize.py` + `QUERY_EXPANSIONS`).
+- **PDF extraction quality** — complex tables can flatten during text pull; portal-pushed
+  JSON manifests (`/api/sync`) preserve table structure and bypass PDF parsing.
 - **No streaming** — answers arrive as one JSON message. Roadmap: SSE streaming
   (`stream=True` on the client), already deploy-geared via gunicorn + nginx.
 - **Clarify turns add a round-trip (by design)** — Boys/Girls hostel and
   programme/branch questions that don't declare the dimension pause for exactly
   one clarifying question (`mode:"clarify"`, one-tap chips) before answering.
-  Suppressions (query/history/profile, regulation-named questions) are pinned by
-  `python scripts/check_clarify.py`, so the check stays cheap and deterministic.
-- Also on the roadmap (see `PRODUCTIONIZATION.md`): Postgres callbacks/persistence,
-  Redis caching for repeat FAQs, rate limiting, "view sources" expander in the widget,
-  multilingual intake, BI/analytics on Q&A logs.
+- **Ephemeral disk on Render free tier** — `data/conversations.db` and `data/query_stats.json`
+  reset on redeploys unless backed by persistent disk or Postgres (see `PRODUCTIONIZATION.md`).
 
 ---
 
@@ -773,7 +771,7 @@ requirements.txt       5 dependencies only
 - Git repo per folder; use branches + PRs.
 - AI coding tools: read `AGENTS.md` first (stack rules live there).
 - **Never commit `.env`, real API keys, or student personal data.**
-- Quality gate before hand-off: start `python app.py`, ask *"What is the minimum pass
-  marks?"* and verify the answer cites pages.
+- Run `python -m pytest tests/ -q` (`60 passed`) and verify the live manual check:
+  start `python app.py`, ask *"What is the minimum pass marks?"*, and verify the answer cites pages.
 - Run `python scripts/run_eval.py` before any retrieval/prompt change; must stay ≥80%
   (currently 100% @29).

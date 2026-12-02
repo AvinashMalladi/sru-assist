@@ -1,67 +1,55 @@
 # Productionization Guide
 
-For the team moving SRU Assist from free-tier prototype to university
-infrastructure. The code is intentionally small; this page lists every change
-worth making, in order.
+For the team moving **AURA (SRU Assist)** from free-tier prototype hosting to university infrastructure.
 
-## 1. Model choice (the only *required* change)
-The LLM layer is OpenAI-compatible via env vars — no code edits needed:
+## 1. Model & Provider Choice (no code edits needed)
+The LLM layer (`agent/llm.py`) supports Google Gemini and OpenAI-compatible endpoints via env vars:
 
-| Provider | OPENROUTER_BASE_URL | MODEL_NAME | Notes |
-|---|---|---|---|
-| OpenRouter (current) | `https://openrouter.ai/api/v1` | any OpenRouter id | free tier rate-limits |
-| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` etc. | paid, tool-calling solid |
-| Azure OpenAI | Azure endpoint + key | deployment name | enterprise standard |
-| Local (Ollama/vLLM) | `http://llm-host:11434/v1` | e.g. `llama3.1:8b` | data stays on campus |
+| Provider | Configuration | Model Notes |
+|---|---|---|
+| Google Gemini (primary if key set) | `GEMINI_API_KEY` | `gemini-3.1-flash-lite` default; low latency & high daily quota |
+| OpenRouter (fallback / alt) | `OPENROUTER_API_KEY`, `OPENROUTER_BASE_URL` | `nvidia/nemotron-3-ultra-550b-a55b:free` + automatic `FALLBACK_MODELS` failover |
+| OpenAI | `OPENROUTER_BASE_URL=https://api.openai.com/v1` | Paid, reliable tool-calling (`gpt-4o-mini`, etc.) |
+| Azure OpenAI / Local (Ollama/vLLM) | Point `OPENROUTER_BASE_URL` to campus endpoint | Keeps prompts/data on campus |
 
-After switching, run `python scripts/run_eval.py --full` and compare hit-rate
-against the baseline in `tests/golden_set.json`. Numbers decide the model.
+After switching models or prompts, run both:
+```bash
+python -m pytest tests/ -q          # 60 automated unit & integration tests
+python scripts/run_eval.py --full   # 29-case retrieval + answer eval
+python scripts/evaluate_benchmark.py # 33-case benchmark (composite target >= 95%)
+```
 
 ## 2. Hosting on university servers
-- `pip install -r requirements.txt`, then:
+- Install dependencies: `pip install -r requirements.txt` (5 packages: `flask`, `openai`, `requests`, `pypdf`, `gunicorn`)
+- Serve behind WSGI:
   `gunicorn app:app --workers 2 --threads 4 --timeout 120 --bind 0.0.0.0:8000`
-- Put nginx/Apache in front for TLS; proxy `/` and `/static/`.
-- Or keep Render/Railway if a public URL is acceptable.
-- Set real env vars (never commit `.env`). Restrict CORS in `app.py`
-  (`add_cors`) to the portal origin, e.g. `https://sraap.in`.
+- Put nginx/Apache in front for TLS; proxy `/`, `/api/`, and `/static/` (including `/static/widget.js` and `/static/sru-logo.png`).
+- Restrict CORS in `app.py` (`add_cors`) to the production portal origin (e.g. `https://sraap.in`).
 
-## 3. Persistence (replace JSON files)
-- Conversations/analytics → Postgres (`psycopg` or SQLAlchemy). Tables:
-  `messages(id, ts, question, answer, mode, citations jsonb)`,
-  `feedback(id, message_id, rating, comment)`,
-  `query_stats(query_hash, count, last_seen)`.
-- Keep `agent/stats.py`'s function signatures; swap the storage inside.
+## 3. Persistence (moving beyond local SQLite / JSON files)
+- Currently conversations use stdlib SQLite WAL (`data/conversations.db` via `agent/db.py`), trending topics use `data/query_stats.json` (`agent/stats.py`), and personnel overrides use `data/contacts_override.json` (`agent/contacts.py`).
+- For multi-instance horizontal scaling behind a load balancer, keep the `agent/db.py`, `agent/stats.py`, and `agent/contacts.py` interfaces and swap storage to Postgres + Redis.
 
 ## 4. Reliability & cost controls
-- Rate-limit per student (e.g. 10 req/min) at nginx or app level.
-- Cache identical normalized questions (Redis) — campus FAQs repeat heavily.
-- Budget guard: log tokens per request; alert when daily spend crosses limit.
+- Built-in IP rate limiter in `app.py` caps `/api/chat` at `25 req/min` per IP (`429`); pair with nginx rate limiting.
+- Pre-LLM deterministic layers (scope guard, roll decoder, contacts lookup, counts, clarify, cached FAQs) already avoid redundant API calls.
 
-## 5. Security checklist
-- [ ] Prompt-injection review: retrieved handbook text is data; keep it that
-      way if you edit prompts (`agent/prompts.py`).
-- [ ] Sanitize/escape widget rendering is already done client-side; keep the
-      markdown renderer's escape-first order if modified.
-- [ ] No student PII in logs; strip profile fields from access logs.
-- [ ] Secrets via vault/env only; rotate the OpenRouter/Tavily keys shared
-      during the prototype.
+## 5. Security & Privacy checklist
+- [ ] Keep `SYNC_TOKEN` configured and never expose it client-side (`/api/sync`).
+- [ ] Keep prompt-injection filtering (`agent/scope_guard.py`) and strict grounding rules (`agent/prompts.py`).
+- [ ] Maintain escape-first HTML rendering in `static/widget.js` (`esc()` before `inline()`).
+- [ ] Never commit `.env`, real API keys, or student PII (`data/query_stats.json`, `data/conversations.db`).
+- [ ] Rotate prototype API keys (`GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `TAVILY_API_KEY`) prior to campus rollout.
 
-## 6. Knowledge updates (semester ritual)
+## 6. Knowledge & personnel updates (semester ritual)
 ```bash
-# drop new PDF(s) into data/, then:
-python scripts/extract_handbook.py data/new_doc.pdf   # extend to loop all PDFs
-python scripts/run_eval.py        # must stay >= 80% before deploy
+# 1. Drop new regulation PDFs into data/ (R24/R25/R26 auto-detected) or sync via POST /api/sync
+python scripts/extract_handbook.py data/new_doc.pdf
+# 2. Optionally refresh embeddings & verify quality gates
+python -m pytest tests/ -q
+python scripts/run_eval.py
 ```
-Roadmap: make ingestion a folder loop with per-document labels so multiple
-regulations coexist; filter chunks by the student's admission batch.
+Live staff/warden changes can also be pushed anytime via `POST /api/sync` (`type: "personnel_update"`) or `scripts/sync_directory.py`.
 
-## 7. Quality gates (adopt these)
-- CI runs `run_eval.py` on every PR; block merges under 80% retrieval hit-rate.
-- Track MRR trend after each model/prompt change.
-- Review 👎 feedback weekly; turn recurring failures into new golden cases.
-
-## 8. Nice next features (cheap wins)
-- SSE streaming (`stream=True` on the OpenAI client; chunked transfer already
-  enabled by gunicorn+nginx).
-- "View sources" expander using the returned `citations` + stored chunk text.
-- Multilingual intake (translate query -> English, answer -> student language).
+## 7. Backup hygiene
+Run `python scripts/create_backup.py` before major releases to generate a clean timestamped zip (excluding `.env`, `.git`, caches, and venvs) in the parent folder while archiving older backups into `old backup/`.

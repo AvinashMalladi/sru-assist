@@ -1,102 +1,73 @@
-# Connecting SRU Assist to the Portal (sraap.in)
+# Connecting AURA (SRU Assist) to the Portal (sraap.in)
 
 Two integrations, both optional, both work together:
 
 | Part | What it does | Where it lives |
 |---|---|---|
 | **A · Widget embed** | Puts the chat bubble into portal pages | Frontend (PHP templates) |
-| **B · Content on demand** | The bot fetches the handbook **from the portal itself** — the backend does **not** need the PDF stored in the repo | Backend + one portal endpoint |
+| **B · Content & directory sync** | The bot fetches handbooks or receives live content / personnel updates from the portal | Backend (`POST /api/sync`) + portal endpoint |
 
-Part B is the important one for handover: after it's wired, the bot loads the Student
-Handbook and regulations straight from the portal's own storage. To update the handbook,
-the portal team updates *their* content — the bot picks it up automatically. **No PDF is
-ever committed to the backend again.**
+Part B keeps content decoupled for handover: the portal remains the single source of truth, and handbook or contact updates require zero backend code changes.
 
 ---
 
 ## Part A — Embed the widget in portal pages
 
-The widget is a single dependency-free JS file. On any portal page (PHP + Bootstrap 5 +
-jQuery in sraap.in), paste just before `</body>`:
+The widget is a dependency-free vanilla JS bundle (`static/widget.js`) that loads `/static/sru-logo.png` from its own host for the footer attribution (`Powered by [SRU logo] Student Ambassador` and `Developed by students under the guidance of **Dr. Sheshikala Martha**`). On any portal page (PHP + Bootstrap 5 + jQuery in `sraap.in`), paste just before `</body>`:
 
 ```html
 <script>
   window.SRU_CHAT = {
     apiUrl: "https://sru-assist.onrender.com", // deployed API host
-    botName: "SRU Assist",
+    botName: "AURA",
   };
 </script>
 <script src="https://sru-assist.onrender.com/static/widget.js"></script>
 ```
 
-Typical placement: a shared footer include, or `student/dash_board.php` so every student
-page has the bubble.
+Typical placement: a shared footer include, or `student/dash_board.php` so every student page has the bubble. See `demo/index.html` (`?v=2.3`) for the reference embed.
 
-**Three CORS facts you must know**
-1. The API must send `Access-Control-Allow-Origin` for the portal origin. Dev code uses
-   `*`; **in production restrict it** to `https://sraap.in` in `app.py` `add_cors`.
-2. Calls happen from the *student's browser* to the API host, so the API host must be
-   reachable over HTTPS from public internet.
-3. The widget remembers the student's profile (programme/branch/year/semester/hostel,
-   captured from the bot's in-chat clarifying questions — no settings form) in
-   `localStorage`; no server-side session needed.
+**Three integration facts you must know**
+1. The API sends `Access-Control-Allow-Origin: *` in `app.py` (`add_cors`) for easy multi-origin testing; **in production restrict it** to `https://sraap.in` and ensure CORS allows `GET, POST, OPTIONS` (plus `DELETE` if portal clears history via `DELETE /api/history`).
+2. Calls happen from the *student's browser* to the API host, so the API host must be reachable over HTTPS on the public internet.
+3. The widget remembers the student's profile (roll number / regulation / programme / branch / year / semester / hostel) and `session_id` in `localStorage`, while `app.py` optionally stores conversation history in SQLite (`data/conversations.db`) for `GET /api/history`.
 
-Config keys: `apiUrl` (defaults to the widget's own origin), `botName`, `welcome`.
+Config keys: `apiUrl` (defaults to the widget's script origin), `botName` (default `"AURA"`), `welcome`.
 
 ---
 
-## Part B — Handbook from the portal (no bundled PDFs)
+## Part B — Handbook & personnel updates from the portal
 
-Two supported mechanisms. Use one or both.
+### B1 · Portal *serves* content → bot fetches
 
-### B1 · Portal *serves* content → bot fetches (recommended)
-
-Make the portal expose the handbook as one of these:
+Expose a handbook endpoint in one of these formats:
 
 | Portal endpoint format | Example | Notes |
 |---|---|---|
-| **JSON manifest** | `GET https://sraap.in/api/handbook` → `{ "sections": [{"page": 34, "text": "..."}] }` | Best — page numbers arrive intact, citations stay correct |
-| PDF hosted on the portal | `GET https://sraap.in/api/handbook.pdf` | Downloaded, then extracted exactly like a local PDF |
+| **JSON manifest** | `GET https://sraap.in/api/handbook` → `{ "sections": [{"page": 34, "text": "..."}] }` | Best — page numbers arrive intact, citations stay exact |
+| PDF hosted on the portal | `GET https://sraap.in/api/handbook.pdf` | Downloaded and extracted identically to a local PDF |
 | Plain text/markdown | `GET https://sraap.in/api/handbook.txt` | Split into pseudo-pages on ingest |
 
-Then tell the backend about it — in `agent/retriever.py`, one line:
+Register it in `DOC_SOURCES` (`agent/retriever.py`):
 
 ```python
 DOC_SOURCES = [
-    {"url": "https://sraap.in/api/handbook",   "label": "Handbook 2026-27"},  # fetched at startup
-    {"file": "R23_BTECH_20240322.pdf",         "label": "R23 Handbook"},       # or keep local
+    {"url": "https://sraap.in/api/handbook", "label": "Handbook 2026-27"},
+    {"file": "R23_BTECH_20240322.pdf",       "label": "R23 Handbook"},
 ]
 ```
 
-On every boot the bot **fetches** the URL, caches it to `data/<slug>.txt`, builds the
-BM25 index, and cites answers as `(Handbook 2026-27 p. 34)`. When the portal publishes a
-new handbook, bump a version query (`?v=2027`) or clear `data/<slug>.txt` and restart.
+*(Note: additional regulation PDFs in `data/` such as `R24` and `R25` are also auto-discovered by `_auto_discover_data_pdfs()`.)*
 
-**JSON manifest schema** (the portal team just needs to produce this shape):
-```json
-{
-  "label": "Handbook 2026-27",
-  "sections": [
-    { "page": 34, "text": "A student shall be deemed to have passed..." },
-    { "page": 35, "text": "Promotion rules ..." }
-  ]
-}
-```
-`text` is free-form (paragraphs, tables as pipe-separated rows). The bot splits long
-pages into ≤1400-char chunks automatically.
-
-### B2 · Portal *pushes* content → `/api/sync`
-
-If the portal (or a CI job) wants to push content on every handbook change instead of the
-bot polling, call the sync endpoint:
+### B2 · Portal *pushes* handbook content or personnel updates → `/api/sync`
 
 ```
 POST https://sru-assist.onrender.com/api/sync
-Authorization: Bearer <SYNC_TOKEN>        # required only if SYNC_TOKEN is set in .env
+Authorization: Bearer <SYNC_TOKEN>        # required when SYNC_TOKEN is set in .env
 Content-Type: application/json
 ```
 
-**Push JSON (same manifest shape):**
+**Push handbook JSON:**
 ```json
 {
   "label": "Handbook 2026-27",
@@ -106,18 +77,22 @@ Content-Type: application/json
   ]
 }
 ```
+Or `{ "label": "Handbook 2026-27", "url": "https://sraap.in/api/handbook" }` — writes the text, updates `data/documents.json`, and rebuilds the index live without restarting.
 
-**Or push a URL to fetch:** `{ "label": "Handbook 2026-27", "url": "https://sraap.in/api/handbook" }`
-
-The backend writes the text, registers the document in `data/documents.json`, and
-**rebuilds the index immediately** — no restart, no PDF stored.
-
-Response:
+**Push live personnel/contact directory update:**
 ```json
-{ "ok": true, "label": "Handbook 2026-27", "chunks": 312, "source": "handbook_2026_27.txt" }
+{
+  "type": "personnel_update",
+  "position_id": "hostel_girls_manager",
+  "name": "Ms. S. Shobha Rani",
+  "phone": "9701578799",
+  "office": "GH-1 Ground Floor Administration Desk",
+  "notice": "Girls Hostel In-Charge"
+}
 ```
+Persisted immediately to `data/contacts_override.json` with audit timestamp and predecessor tracking.
 
-#### PHP example (drop into a portal admin script, runs after handbook edits)
+#### PHP example (handbook sync)
 ```php
 $payload = json_encode([
   "label" => "Handbook 2026-27",
@@ -137,60 +112,12 @@ curl_setopt_array($ch, [
 echo curl_exec($ch);
 ```
 
-#### curl for testing
-```bash
-curl -X POST https://sru-assist.onrender.com/api/sync \
-  -H "Authorization: Bearer $SRU_SYNC_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"label":"Handbook 2026-27","sections":[{"page":34,"text":"Pass rules ..."}]}'
-```
-
----
-
-## Sync lifecycle & persistence
-
-```
- Portal handbook changes
-   │
-   ├─ B1 (fetch): bot restarts / clears cache  →  POST url or reload DOC_SOURCES
-   │
-   └─ B2 (push): portal admin script or cron   →  POST /api/sync  →  write txt
-                                                    │
-                                                    ▼
-                                             indexes rebuilt  (rebuild())
-                                                    │
-                                        data/documents.json  (source registry)
-                                                    │
-                                   survives restarts — no code edit, no PDF
-```
-
-- The registry is `data/documents.json`. On restart the bot re-attaches every
-  portal-pushed entry automatically; delete the file to forget remote sources.
-- On Render free tier the disk is ephemeral — re-push (B2) or re-fetch (B1) after each
-  redeploy. For persistence use a postgres-backed sync or Render persistent disk.
-- Keep the source of truth on the **portal's** database; this backend is a stateless,
-  disposable reader.
-
 ---
 
 ## Security checklist for production
-
-- [ ] Set a strong `SYNC_TOKEN` and keep it out of client-side code — sync is
-      server-to-server only.
+- [ ] Set a strong `SYNC_TOKEN` and keep it server-side only.
 - [ ] Restrict CORS in `app.py` (`add_cors`) to `https://sraap.in`.
-- [ ] Validate the portal's manifest (page numbers sane, text length capped) before push.
-- [ ] HTTPS everywhere; the widget and sync endpoint must never be plain HTTP.
-- [ ] Rate limit `/api/chat` per student (nginx or app-level) if exposed publicly.
-- [ ] Rotate the shared OpenRouter/Tavily keys before this leaves the prototype box.
-
----
-
-## Decision summary
-
-| Concern | Answer |
-|---|---|
-| Where does the handbook live? | **Portal database / portal URL** — backend keeps a cached text copy only |
-| How does it update? | Bot fetches on boot (B1) or portal pushes on change (B2) |
-| Does the backend need the PDF? | **No** — `file:` sources can be dropped entirely |
-| Citations still correct? | Yes — page numbers come from the manifest/PDF markers |
-| Restart-safe? | Yes — `data/documents.json` registry re-registers sources |
+- [ ] Validate portal manifests before pushing.
+- [ ] Enforce HTTPS everywhere (widget host + sync endpoint).
+- [ ] Keep `/api/chat` rate-limiting (`25/min` per IP built-in or nginx limit).
+- [ ] Rotate prototype `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, and `TAVILY_API_KEY` values before launch.
